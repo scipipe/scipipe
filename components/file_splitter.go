@@ -61,7 +61,9 @@ func (p *FileSplitter) Run() {
 				splitFile.WriteString(line)
 				if lineNo == splitNo*p.LinesPerSplit {
 					splitFile.Close()
-					scipipe.FinalizePaths(taskDir, splitIP)
+					if err := scipipe.FinalizePaths(taskDir, splitIP); err != nil {
+						p.Fail(err)
+					}
 					p.OutSplitFile().Send(splitIP)
 					// Create new IP
 					splitNo++
@@ -71,7 +73,9 @@ func (p *FileSplitter) Run() {
 				lineNo++
 			}
 			splitFile.Close()
-			scipipe.FinalizePaths(taskDir, splitIP)
+			if err := scipipe.FinalizePaths(taskDir, splitIP); err != nil {
+				p.Fail(err)
+			}
 			p.OutSplitFile().Send(splitIP)
 
 			if scanner.Err() != nil {

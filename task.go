@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,8 @@ type Task struct {
 	Process       *Process
 	portInfos     map[string]*PortInfo
 	subStreamIPs  map[string][]*FileIP
+	tempDirMu     sync.Mutex
+	tempDir       string
 }
 
 // ------------------------------------------------------------------------
@@ -252,6 +255,8 @@ func (t *Task) Tag(tagName string) string {
 func (t *Task) Execute() {
 	defer close(t.Done)
 
+	t.freezeTempDir()
+
 	// Do some sanity checks
 	if t.tempDirsExist() {
 		t.Failf("Existing temp folders found, so existing. Clean up temporary folders (starting with %s) before restarting the workflow!", tempDirPrefix)
@@ -439,6 +444,9 @@ func FinalizePaths(tempExecDir string, ips ...*FileIP) error {
 	}
 	// For remaining paths in temporary execution dir, just move out of it
 	err := filepath.Walk(tempExecDir, func(tempPath string, fileInfo os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
 		if !fileInfo.IsDir() {
 			finPath := strings.Replace(tempPath, tempExecDir+"/", "", 1)
 			finPath = strings.Replace(finPath, FSRootPlaceHolder+"/", "/", 1)
@@ -456,10 +464,10 @@ func FinalizePaths(tempExecDir string, ips ...*FileIP) error {
 				return errors.New(fmt.Sprintf("Could not rename remaining file %s to %s: %s", tempPath, finPath, renameErr))
 			}
 		}
-		return err
+		return nil
 	})
 	if err != nil {
-		Error.Printf("Failed walking temporary execution directory %s: %v\n", tempExecDir, err)
+		return err
 	}
 	// Remove temporary execution dir (but not for absolute paths, or current dir)
 	if tempExecDir != "" && tempExecDir != "." && tempExecDir[0] != '/' {
@@ -473,10 +481,26 @@ func FinalizePaths(tempExecDir string, ips ...*FileIP) error {
 
 var tempDirPrefix = "_scipipe_tmp"
 
-// TempDir returns a string that is unique to a task, suitable for use
-// in file paths. It is built up by merging all input filenames and parameter
-// values that a task takes as input, joined with dots.
+func (t *Task) freezeTempDir() {
+	t.tempDirMu.Lock()
+	defer t.tempDirMu.Unlock()
+	if t.tempDir == "" {
+		t.tempDir = t.computeTempDir()
+	}
+}
+
+// TempDir returns a directory name based on the task name, input paths,
+// parameters, and tags. The name stays fixed once execution starts.
 func (t *Task) TempDir() string {
+	t.tempDirMu.Lock()
+	defer t.tempDirMu.Unlock()
+	if t.tempDir != "" {
+		return t.tempDir
+	}
+	return t.computeTempDir()
+}
+
+func (t *Task) computeTempDir() string {
 	pathPrefix := tempDirPrefix + "." + sanitizePathFragment(t.Name)
 	hashPcs := []string{t.Name}
 	for _, ipName := range sortedFileIPMapKeys(t.InIPs) {
