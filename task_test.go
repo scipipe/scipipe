@@ -148,6 +148,88 @@ func TestTempDirNotOver255(t *testing.T) {
 	}
 }
 
+func TestTempDirConcurrentWithExecute(t *testing.T) {
+	InitLogError()
+	outputDir, err := ioutil.TempDir(".", "scipipe-task-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { Check(os.RemoveAll(outputDir)) }()
+	outputPath := filepath.ToSlash(filepath.Join(outputDir, "output.txt"))
+
+	wf := newWorkflowWithoutLogging("concurrent-temp-dir", 1)
+	proc := wf.NewProc(filepath.Base(outputDir), "echo output > {o:out}")
+	observed := make(chan string, 1)
+	var wantDir string
+	proc.SetOutFunc("out", func(task *Task) string {
+		wantDir = task.TempDir()
+		go func() {
+			observed <- task.TempDir()
+		}()
+		return outputPath
+	})
+	wf.Run()
+	if got := <-observed; got != wantDir {
+		t.Errorf("TempDir() = %q, want %q", got, wantDir)
+	}
+}
+
+func TestCustomExecuteKeepsTemporaryDirectory(t *testing.T) {
+	InitLogError()
+	outputDir, err := ioutil.TempDir(".", "scipipe-task-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { Check(os.RemoveAll(outputDir)) }()
+	outputPath := filepath.ToSlash(filepath.Join(outputDir, "output.txt"))
+	const output = "custom task output"
+
+	wf := newWorkflowWithoutLogging("custom-execute", 1)
+	proc := wf.NewProc(filepath.Base(outputDir), "{o:out}")
+	proc.SetOut("out", outputPath)
+	proc.CustomExecute = func(task *Task) {
+		tempDir := task.TempDir()
+		tempPath := filepath.Join(tempDir, task.OutIP("out").TempPath())
+		if err := ioutil.WriteFile(tempPath, []byte(output), 0644); err != nil {
+			t.Fatal(err)
+		}
+		task.Tags["sample"] = "updated"
+		if got := task.TempDir(); got != tempDir {
+			t.Fatalf("TempDir() changed during execution from %q to %q", tempDir, got)
+		}
+	}
+	task := <-proc.createTasks()
+	task.Done = make(chan int, 1)
+	previousDir := task.TempDir()
+	task.Tags["sample"] = "initial"
+	tempDir := task.TempDir()
+	if tempDir == previousDir {
+		t.Fatal("TempDir() did not reflect tags set before execution")
+	}
+	defer func() { Check(os.RemoveAll(tempDir)) }()
+	task.Execute()
+
+	got, err := ioutil.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != output {
+		t.Errorf("output = %q, want %q", got, output)
+	}
+}
+
+func TestFinalizePathsReturnsMissingDirectoryError(t *testing.T) {
+	tmpDir, err := ioutil.TempDir("", "scipipe-finalize-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { Check(os.RemoveAll(tmpDir)) }()
+	missingDir := filepath.Join(tmpDir, "missing")
+	if err := FinalizePaths(missingDir); !os.IsNotExist(err) {
+		t.Errorf("FinalizePaths(%q) = %v, want a missing directory error", missingDir, err)
+	}
+}
+
 func TestExtraFilesFinalizePaths(t *testing.T) {
 	// Since FinalizePaths calls Debug, the logger needs to be non-nil
 	InitLogError()
